@@ -69,7 +69,7 @@ try:
 except Exception:  # pragma: no cover
     rawpy = None
 
-VERSION = "2026-12-25b"
+VERSION = "2026-12-25c"
 CONFIG_PATH = os.environ.get("CONFIG", "/config/searches.yaml")
 REPORT_DIR = os.environ.get("REPORTS", "/reports")
 THREADS = int(os.environ.get("THREADS", "2"))
@@ -300,55 +300,85 @@ def speicher_zurueck():
 
 
 # ================================================================ Modelle
-class Model:
-    """open_clip-Modell, das sich mit release() entladen lässt und bei Bedarf von selbst wieder lädt.
-    Textvektoren, dim und logit_scale bleiben erhalten – Reports brauchen das Modell deshalb nicht."""
+VOLL_LOCK = threading.RLock()              # höchstens ein vollständiges Modell gleichzeitig im Speicher
 
-    def __init__(self, name, pretrained):
+
+def _paket(name):
+    from importlib.metadata import version
+    try:
+        return version(name)
+    except Exception:
+        return "?"
+
+
+class Model:
+    """open_clip-Modell, von dem nur der (kleine) Bildteil im Speicher bleibt.
+    Der große Textteil wird nur geladen, wenn ein neuer Begriff übersetzt werden muss; die Textvektoren liegen
+    danach in /data/modellteile. Der Bildteil liegt dort als eigene Datei und lässt sich mit release() entladen."""
+
+    def __init__(self, name, pretrained, texte=()):
         import torch
         torch.set_num_threads(THREADS)
         self.torch = torch
         self.name, self.pretrained = name, pretrained
         self.key = f"{name} {pretrained}"
         self._lock = threading.RLock()
-        self._net = None                   # (Modell, Vorverarbeitung, Tokenizer) oder None = entladen
+        self._net = None                   # (Bildteil, Vorverarbeitung) oder None = entladen
         self._text = {}
-        scale = getattr(self.model, "logit_scale", None)
-        self.logit_scale = float(scale.detach().exp()) if scale is not None else 100.0
-        self.dim = int(self.encode_text_raw("test").shape[-1])
-        if pretrained:
-            os.makedirs(os.path.dirname(READY_MARKER), exist_ok=True)
-            if self.key not in ready_models():
-                with open(READY_MARKER, "a", encoding="utf-8") as f:
-                    f.write(self.key + "\n")
+        self.logit_scale = None
+        tag = hashlib.sha1(f"{self.key}|{_paket('open_clip_torch')}|{_paket('torch')}|{_paket('timm')}"
+                           .encode("utf-8")).hexdigest()[:12]      # neue Bibliotheken -> Dateien neu erzeugen
+        ordner = os.path.join(DATA_DIR, "modellteile")
+        self._text_file = os.path.join(ordner, f"text_{tag}.npz")
+        self._bild_file = os.path.join(ordner, f"bild_{tag}.pt")
+        os.makedirs(ordner, exist_ok=True)
+        try:
+            with np.load(self._text_file) as z:
+                V = z["vektoren"]
+                self._text = {str(t): V[i] for i, t in enumerate(z["texte"])}
+                self.logit_scale = float(z["scale"])
+        except Exception:                  # noch keine Datei (oder unlesbar) -> wird neu erzeugt
+            self._text = {}
+        self.prepare(["test", *texte])   # alles in einem Rutsch, damit nur einmal ganz geladen wird
+        self.dim = int(self._text["test"].shape[-1])
 
+    # ---------------- Bildteil
     @property
     def loaded(self):
         return self._net is not None
 
-    def _get(self):
+    def _bild(self):
         with self._lock:
             if self._net is None:
-                self._net = self._load()
-                speicher_zurueck()         # Ladepuffer (zeitweise doppelte Gewichte) sofort zurückgeben
-                log.info("Modell %s bereit (%d MB belegt).", self.name, rss_mb())
+                try:
+                    # eigene Datei dieses Programms, daher ist das Laden kompletter Objekte unbedenklich
+                    self._net = self.torch.load(self._bild_file, map_location="cpu", weights_only=False)
+                except FileNotFoundError:
+                    pass
+                except Exception as e:
+                    log.warning("Bildteil von %s nicht lesbar (%s) – wird neu erzeugt.", self.name, e)
+                if self._net is None:
+                    with VOLL_LOCK:
+                        model, preprocess, _ = self.voll()
+                        self._net = (model.visual, preprocess)
+                        del model
+                speicher_zurueck()
+                log.info("Bildteil von %s bereit (%d MB belegt).", self.name, rss_mb())
             return self._net
 
-    model = property(lambda self: self._get()[0])
-    preprocess = property(lambda self: self._get()[1])
-    tokenizer = property(lambda self: self._get()[2])
-
     def release(self):
-        """Modell entladen. Rechnet gerade ein anderer Thread damit, bleibt es bis zu dessen Ende bestehen."""
+        """Bildteil entladen. Rechnet gerade ein anderer Thread damit, bleibt er bis zu dessen Ende bestehen."""
         with self._lock:
             if self._net is None:
                 return False
             self._net = None
         speicher_zurueck()
-        log.info("Modell %s entladen (%d MB belegt).", self.name, rss_mb())
+        log.info("Bildteil von %s entladen (%d MB belegt).", self.name, rss_mb())
         return True
 
-    def _load(self):
+    # ---------------- vollständiges Modell (nur kurzzeitig, Aufrufer hält VOLL_LOCK)
+    def voll(self):
+        """Vollständiges Modell laden: (Modell, Vorverarbeitung, Tokenizer). Wird nicht aufgehoben."""
         import open_clip
         name, pretrained = self.name, self.pretrained
         if OFFLINE and self.key not in ready_models():
@@ -363,32 +393,68 @@ class Model:
                 restart_online(f"Offline-Start von {name} fehlgeschlagen ({e})")
             raise
         model.eval()
+        speicher_zurueck()                 # Ladepuffer (zeitweise doppelte Gewichte) sofort zurückgeben
+        scale = getattr(model, "logit_scale", None)
+        self.logit_scale = float(scale.detach().exp()) if scale is not None else 100.0
+        if pretrained:
+            os.makedirs(os.path.dirname(READY_MARKER), exist_ok=True)
+            if self.key not in ready_models():
+                with open(READY_MARKER, "a", encoding="utf-8") as f:
+                    f.write(self.key + "\n")
+        if not os.path.exists(self._bild_file):
+            try:
+                self.torch.save((model.visual, preprocess), self._bild_file + ".tmp")
+                os.replace(self._bild_file + ".tmp", self._bild_file)
+            except Exception as e:         # ohne Datei geht es auch, dann wird jedes Mal ganz geladen
+                log.warning("Bildteil von %s konnte nicht gespeichert werden (%s).", name, e)
+        log.info("Modell %s vollständig geladen (%d MB belegt).", name, rss_mb())
         return model, preprocess, tokenizer
 
-    def encode_text_raw(self, text):
-        with self.torch.no_grad():
-            model, _, tokenizer = self._get()
-            f = model.encode_text(tokenizer([text]))
-            f = f / f.norm(dim=-1, keepdim=True)
-        return f[0].cpu().numpy().astype(np.float32)
+    # ---------------- Textvektoren
+    def prepare(self, texts):
+        """Fehlende Textvektoren in einem Rutsch berechnen und auf der Platte merken."""
+        if self.logit_scale is not None and all(t in self._text for t in texts):
+            return
+        with VOLL_LOCK:
+            fehlt = [t for t in dict.fromkeys(texts) if t not in self._text]
+            if not fehlt and self.logit_scale is not None:
+                return                     # hat inzwischen ein anderer Thread erledigt
+            model, _, tokenizer = self.voll()
+            neu = {}
+            with self.torch.no_grad():
+                for t in fehlt:
+                    f = model.encode_text(tokenizer([t]))
+                    f = f / f.norm(dim=-1, keepdim=True)
+                    neu[t] = f[0].cpu().numpy().astype(np.float32)
+            del model, tokenizer
+            self._text = {**self._text, **neu}
+            try:
+                with open(self._text_file + ".tmp", "wb") as fh:
+                    np.savez(fh, texte=np.array(list(self._text)), vektoren=np.stack(list(self._text.values())),
+                             scale=self.logit_scale)
+                os.replace(self._text_file + ".tmp", self._text_file)
+            except Exception as e:
+                log.warning("Textvektoren konnten nicht gespeichert werden (%s).", e)
+        speicher_zurueck()
+        log.info("%d Begriffe mit %s übersetzt, Textteil entladen (%d MB belegt).", len(neu), self.name, rss_mb())
 
     def embed_text(self, text):
-        if text not in self._text:
-            self._text[text] = self.encode_text_raw(text)
+        self.prepare([text])
         return self._text[text]
 
     def text_matrix(self, search):
+        self.prepare(list(search["terms"]) + list(search["negatives"]))
         pos = np.mean([self.embed_text(t) for t in search["terms"]], axis=0)
         pos /= np.linalg.norm(pos)
         return np.vstack([pos] + [self.embed_text(n) for n in search["negatives"]])
 
     def embed_images(self, pil_images, bs=16):
         out = []
-        model, preprocess, _ = self._get()
+        visual, preprocess = self._bild()
         with self.torch.no_grad():
             for i in range(0, len(pil_images), bs):
                 batch = self.torch.stack([preprocess(im) for im in pil_images[i:i + bs]])
-                f = model.encode_image(batch)
+                f = visual(batch)
                 f = f / f.norm(dim=-1, keepdim=True)
                 out.append(f.cpu().numpy().astype(np.float32))
         return np.vstack(out)
@@ -848,9 +914,7 @@ class Engine:
         self.progress()
 
     def release_unused_models(self, kind):
-        """Das Modell entladen, das die laufende Stufe nicht braucht (zusammen sind es mehrere GB)."""
-        if THEMEN_STATE["running"]:
-            return                              # die Themen-Berechnung nutzt beide
+        """Den Bildteil entladen, den die laufende Stufe nicht braucht."""
         if kind in ("g", "t") and self.strong is not None:
             self.strong.release()
         elif kind == "r" and len(self.todo_r) >= 50:      # bei wenigen Prüfungen lohnt das Neuladen nicht
@@ -1857,6 +1921,7 @@ def album_job(name, mode="all", title=None, selected=None, similar=False):
 ENGINE = [None]          # laufende Engine (für Probesuchen aus der Webseite)
 INDEX_FREI = [False]     # True = alles erledigt, Index und Modelle sind entladen (werden bei Bedarf geladen)
 INDEX_GEWUENSCHT = [False]
+MODELLE = []             # [schnelles Modell, Prüfmodell] für die Webseite
 LETZTE_NUTZUNG = [0.0]   # letzter Zugriff der Webseite auf den Index
 NACHLAUF = 180           # Sekunden, die der Index nach einem solchen Zugriff geladen bleibt
 SIGNAL = threading.Event()                 # weckt die Hauptschleife
@@ -1945,6 +2010,10 @@ def assist_thumb(path, big=False):
 
 
 def assist_probe(draft):
+    if INDEX_FREI[0]:                      # erst übersetzen, dann den Index laden: hält die Speicherspitze klein
+        q = assist_search(draft, load_config()[0])
+        for m in MODELLE:
+            m.prepare(q["terms"] + q["negatives"])
     eng = engine_holen()
     if eng is None or not eng.store.has_g.any():
         raise RuntimeError("Die Bildsuche ist noch nicht bereit (der Index wird gerade geladen). "
@@ -2695,12 +2764,16 @@ def _vocab_matrix(base, vocab, offset=0):
     texts = vocab + [f"ein Foto: {t}" for t in vocab]
     out, bs = [], 16
     themen_tick(offset)
-    with base.torch.no_grad():               # stapelweise statt einzeln: ein Vielfaches schneller
-        for a in range(0, len(texts), bs):
-            f = base.model.encode_text(base.tokenizer(texts[a:a + bs]))
-            f = f / f.norm(dim=-1, keepdim=True)
-            out.append(f.cpu().numpy().astype(np.float32))
-            themen_tick(offset + min(len(texts), a + bs) // 2)
+    with VOLL_LOCK:
+        model, _, tokenizer = base.voll()
+        with base.torch.no_grad():           # stapelweise statt einzeln: ein Vielfaches schneller
+            for a in range(0, len(texts), bs):
+                f = model.encode_text(tokenizer(texts[a:a + bs]))
+                f = f / f.norm(dim=-1, keepdim=True)
+                out.append(f.cpu().numpy().astype(np.float32))
+                themen_tick(offset + min(len(texts), a + bs) // 2)
+        del model, tokenizer
+    speicher_zurueck()
     E = np.vstack(out)
     V = E[:len(vocab)] + E[len(vocab):]
     V = (V / np.linalg.norm(V, axis=1, keepdims=True)).astype(np.float32)
@@ -3905,7 +3978,8 @@ def main():
     settings, searches = load_config()
     cfg_mtime = config_mtime()
     start_web()
-    base = Model(MODEL_NAME, MODEL_PRETRAINED)
+    base = Model(MODEL_NAME, MODEL_PRETRAINED,
+                 [t for q in searches for t in list(q["terms"]) + list(q["negatives"])])
     try:
         migrate_legacy_index(settings)
     except Exception as e:
@@ -3914,6 +3988,17 @@ def main():
     once = os.environ.get("RUN_ONCE") == "1"
     strong = None
     last_found, rescan = None, True
+
+    def texte_vorbereiten(cfg, qs):
+        """Alle Suchbegriffe übersetzen – möglichst bevor der Index geladen wird (Speicherspitze)."""
+        nonlocal strong
+        texte = [t for q in qs for t in list(q["terms"]) + list(q["negatives"])]
+        base.prepare(texte)
+        if cfg.get("rerank", True):
+            if strong is None or strong.key != f"{cfg['rerank_model']} {cfg['rerank_pretrained']}":
+                strong = Model(cfg["rerank_model"], cfg["rerank_pretrained"], texte)
+            strong.prepare(texte)
+        MODELLE[:] = [m for m in (base, strong) if m is not None]
 
     def index_laden():
         """Index aus der Datenbank in den Arbeitsspeicher holen."""
@@ -3988,6 +4073,7 @@ def main():
         if unchanged:
             log.info("Keine Änderungen im Archiv – Index bleibt entladen (%d MB belegt).", rss_mb())
         else:
+            texte_vorbereiten(settings, searches)
             eng = index_laden()
             eng.progress(force=True)
         next_scan = time.time() + float(settings["rescan_interval_hours"]) * 3600
@@ -4010,6 +4096,11 @@ def main():
                     continue
                 log.info("Index wird wieder geladen (%s).",
                          "Anfrage der Webseite" if INDEX_GEWUENSCHT[0] else "Konfiguration geändert")
+                if mt != cfg_mtime:
+                    try:
+                        texte_vorbereiten(*load_config())
+                    except Exception:
+                        pass                 # fehlerhafte Konfiguration wird unten gemeldet
                 eng = index_laden()
             if mt != cfg_mtime:
                 cfg_mtime = mt

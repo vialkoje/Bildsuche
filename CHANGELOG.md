@@ -5,6 +5,7 @@ und auf jeder Report-Seite.
 
 | Version | Änderungen |
 |---|---|
+| 2026-12-25c | **Speicherspitze fast halbiert** (gemessen ca. 3,0–3,4 statt 5,9 GB bei 200.000 Bildern): Von beiden Modellen bleibt nur der Bildteil geladen. Der große Textteil wird nur für neue Begriffe kurz geladen, möglichst vor dem Index; Textvektoren und Bildteile liegen in `data/modellteile/` (ca. 0,7 GB). Vektoren unverändert, der Index bleibt gültig |
 | 2026-12-25b | Reports deutlich schneller: Beim Bündeln ähnlicher Bilder werden die Vektoren der Gruppen nicht mehr für jeden Treffer neu kopiert (Ergebnis unverändert) |
 | 2026-12-25a | **Arbeitsspeicher wird sofort freigegeben:** Sind alle Stufen fertig, werden Index und beide Modelle entladen und der Speicher ans System zurückgegeben (vorher dauerhaft mehrere GB). Während der Arbeit bleibt nur das Modell der laufenden Stufe geladen. Assistent, Themen und Konfigurationsänderungen laden den Index bei Bedarf selbst wieder; nach einem Zugriff der Webseite bleibt er 3 Minuten geladen. Scans ohne Änderungen laden nichts mehr; im Leerlauf wird nicht mehr alle 30 Sekunden neu bewertet |
 | 2026-11-14b | Übersicht neu gestaltet und fürs Handy optimiert: große Kacheln für Assistent und Themen, Suchen als Karten mit Zählern, Fortschritt als Karte, Indizes und ältere Reports aufklappbar, heller/dunkler Modus, kein seitliches Scrollen, iPhone-Web-App-tauglich |

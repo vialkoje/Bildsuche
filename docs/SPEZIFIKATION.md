@@ -99,8 +99,11 @@ Sekunden neu berechnet und der Report vollständig neu aufgebaut; bereits geprü
 - **Ruhezustand:** Sind alle Stufen fertig, werden Index und Modelle entladen (`alles_entladen`, danach `malloc_trim`).
   Geladen wird erst wieder bei geänderten Bildern, geänderter Konfiguration oder einer Anfrage von Assistent bzw.
   Themen (`engine_holen`); danach bleibt der Index `NACHLAUF` = 180 Sekunden im Speicher.
-- **Während der Arbeit:** Nur das Modell der laufenden Stufe bleibt geladen (`release_unused_models`). Textvektoren
-  bleiben erhalten, Reports brauchen daher kein Modell. Während der Themen-Berechnung bleiben beide geladen.
+- **Während der Arbeit:** Nur der Bildteil des Modells der laufenden Stufe bleibt geladen (`release_unused_models`).
+- **Modellteile:** `Model` legt Textvektoren (`text_*.npz`) und Bildteil (`bild_*.pt`) in `data/modellteile/` ab; der
+  Dateiname enthält Modell und Bibliotheksversionen, nach einem Update entstehen sie neu. Das vollständige Modell
+  (`voll`) wird nur für neue Begriffe geladen, höchstens eines gleichzeitig (`VOLL_LOCK`), möglichst vor dem Index
+  (`texte_vorbereiten`). Der Ordner darf jederzeit gelöscht werden.
 
 ## Konfiguration (`searches.yaml`)
 
@@ -282,7 +285,7 @@ Album-Rolle, und erscheint daher auch in geteilten Alben. Schutz: Papierkorb der
 |---|---|
 | Priorität | `cpu_shares: 256` (der Synology-Kernel unterstützt keine harte CPU-Grenze per `cpus:`) |
 | Threads | `THREADS=4`, weniger Last mit `THREADS=2` |
-| Speicher | `mem_limit: 7g` als Obergrenze für Spitzen (Themen-Berechnung: beide Modelle + Index); im Ruhezustand nur einige hundert MB |
+| Speicher | `mem_limit: 7g` als Obergrenze; üblich sind ca. 3–3,5 GB, bis ca. 5,5 GB, wenn bei geladenem Index neue Begriffe dazukommen; im Ruhezustand nur einige hundert MB |
 | Neustart | `restart: unless-stopped`; Code wird aus `app/` eingebunden, Update = Datei ersetzen + Neustart |
 | Datensicherung | Papierkorb für `photo`, Hyper Backup; verschwundene Bilder stehen mit Namen im Protokoll |
 
