@@ -11,6 +11,7 @@ Stolpersteine, die beim Aufbau tatsächlich aufgetreten sind, mit Ursache und L�
 | „Container nicht vorhanden“ beim Stoppen, Projekt hängt | Projekt wurde neu erstellt, während der alte Container lief | Container Manager neu starten, Projekt stoppen, erneut erstellen |
 | Änderung an `compose.yaml` wirkt nicht | Neustart reicht dafür nicht | Projekt stoppen → erstellen |
 | Container startet alle paar Stunden neu, im Protokoll „Zu wenig Arbeitsspeicher“ | beim Neu-Scan lag der alte Index kurz doppelt im RAM (OOM bei `mem_limit`) | behoben in 2026-11-13c (alter Index wird vorher freigegeben); sonst `mem_limit` erhöhen |
+| NAS wird extrem zäh, RAM über 90 %, `kswapd0` lastet einen CPU-Kern aus | bis 2026-11-14b blieben Index und Modelle dauerhaft geladen | ab 2026-12-25a behoben; im Protokoll erscheint „Arbeitsspeicher freigegeben: … MB -> … MB“ |
 | Neue Programmversion läuft nicht | alte `bildsuche.py` noch in `app/` oder Datei heißt z. B. `bildsuche (1).py` | Datei exakt als `app/bildsuche.py` ersetzen, Version im Protokoll prüfen |
 
 ## Webseite

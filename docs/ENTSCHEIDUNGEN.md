@@ -5,6 +5,7 @@ versehentlich rückgängig gemacht werden. Neueste oben.
 
 | Nr. | Entscheidung | Begründung / Kontext |
 |---|---|---|
+| E19 | Speicher **sofort freigeben**, wenn er nicht mehr gebraucht wird; `mem_limit` bleibt bei 7 GB | Dauerhaft belegte 6 GB haben die NAS mit anderen Containern lahmgelegt (12/2026); Spitzen bis 7 GB sind vorübergehend in Ordnung |
 | E18 | Themen-Berechnung läuft **ohne** gesenkte Thread-Priorität | Die Bildsuche rechnet ständig; ein gebremster Thread bekam kaum CPU („Begriffe vorbereiten“ hing über 10 Minuten, 2026-11-12a) |
 | E17 | **Kein Zugriff aus dem Internet**; Zugriff von unterwegs nur per VPN (Tailscale oder DSM-VPN) | Familienfotoarchiv; selbstgebauter Webserver ohne Login. Konzept für DSM-Login (Login gegen `SYNO.API.Auth`, Allowlist, 2FA-Feld, eigene Sperre gegen Passwort-Raten, Reverse Proxy mit HTTPS) liegt vor, wird nur auf ausdrücklichen Wunsch gebaut |
 | E16 | Bildansicht als Overlay im Report statt neuem Tab | iPad-Web-App (Home-Bildschirm) hat keine Tabs/Zurück |

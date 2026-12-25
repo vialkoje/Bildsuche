@@ -42,7 +42,7 @@ Synology Photos nur an, wenn ein Album angelegt oder gelöscht wird.
 | Komponente | Technik |
 |---|---|
 | Laufzeit | Python 3.11, PyTorch (CPU), open_clip, Pillow, pillow-heif, rawpy, NumPy, PyYAML |
-| Index | SQLite, Embeddings als float16, im Betrieb komplett im RAM (auch die Prüf-Vektoren als float16) |
+| Index | SQLite, Embeddings als float16, während der Arbeit komplett im RAM (auch die Prüf-Vektoren als float16) |
 | Webserver | Python `http.server` (ThreadingHTTPServer), statische Reports + kleine JSON-API |
 | Album-Anbindung | inoffizielle Synology-Photos-Web-API (`SYNO.Foto.*`, `SYNO.FotoTeam.*`) |
 
@@ -96,6 +96,11 @@ Sekunden neu berechnet und der Report vollständig neu aufgebaut; bereits geprü
 - **Speicher beim Neu-Scan:** Der alte Index wird freigegeben, **bevor** der neue geladen wird (sonst lag er kurz
   doppelt im RAM und der Container lief regelmäßig in `mem_limit`). Hält gerade die Themen-Berechnung den Index,
   wartet der Neu-Scan darauf. Die Prüf-Scores werden stückweise (20.000 Bilder) berechnet.
+- **Ruhezustand:** Sind alle Stufen fertig, werden Index und Modelle entladen (`alles_entladen`, danach `malloc_trim`).
+  Geladen wird erst wieder bei geänderten Bildern, geänderter Konfiguration oder einer Anfrage von Assistent bzw.
+  Themen (`engine_holen`); danach bleibt der Index `NACHLAUF` = 180 Sekunden im Speicher.
+- **Während der Arbeit:** Nur das Modell der laufenden Stufe bleibt geladen (`release_unused_models`). Textvektoren
+  bleiben erhalten, Reports brauchen daher kein Modell. Während der Themen-Berechnung bleiben beide geladen.
 
 ## Konfiguration (`searches.yaml`)
 
@@ -277,7 +282,7 @@ Album-Rolle, und erscheint daher auch in geteilten Alben. Schutz: Papierkorb der
 |---|---|
 | Priorität | `cpu_shares: 256` (der Synology-Kernel unterstützt keine harte CPU-Grenze per `cpus:`) |
 | Threads | `THREADS=4`, weniger Last mit `THREADS=2` |
-| Speicher | `mem_limit: 7g` (beide Modelle + Index im RAM; Themen-Berechnung kurzzeitig zusätzlich) |
+| Speicher | `mem_limit: 7g` als Obergrenze für Spitzen (Themen-Berechnung: beide Modelle + Index); im Ruhezustand nur einige hundert MB |
 | Neustart | `restart: unless-stopped`; Code wird aus `app/` eingebunden, Update = Datei ersetzen + Neustart |
 | Datensicherung | Papierkorb für `photo`, Hyper Backup; verschwundene Bilder stehen mit Namen im Protokoll |
 

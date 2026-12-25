@@ -69,7 +69,7 @@ try:
 except Exception:  # pragma: no cover
     rawpy = None
 
-VERSION = "2026-11-14b"
+VERSION = "2026-12-25a"
 CONFIG_PATH = os.environ.get("CONFIG", "/config/searches.yaml")
 REPORT_DIR = os.environ.get("REPORTS", "/reports")
 THREADS = int(os.environ.get("THREADS", "2"))
@@ -271,40 +271,104 @@ def restart_online(reason):
     os.execve(sys.executable, [sys.executable] + sys.argv, env)
 
 
+# ================================================================ Arbeitsspeicher
+try:
+    import ctypes
+    _LIBC = ctypes.CDLL("libc.so.6")
+    _LIBC.mallopt(-8, 2)                   # M_ARENA_MAX: weniger Speicher-Töpfe, weniger Verschnitt je Thread
+except Exception:                          # kein glibc (z. B. macOS beim Prüfen)
+    _LIBC = None
+
+
+def rss_mb():
+    """Belegter Arbeitsspeicher dieses Prozesses in MB (0 = unbekannt)."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as f:
+            return next(int(z.split()[1]) // 1024 for z in f if z.startswith("VmRSS"))
+    except Exception:
+        return 0
+
+
+def speicher_zurueck():
+    """Freigegebenen Speicher wirklich ans System zurückgeben. Ohne malloc_trim behält ihn die C-Bibliothek."""
+    gc.collect()
+    if _LIBC is not None:
+        try:
+            _LIBC.malloc_trim(0)
+        except Exception:
+            pass
+
+
 # ================================================================ Modelle
 class Model:
+    """open_clip-Modell, das sich mit release() entladen lässt und bei Bedarf von selbst wieder lädt.
+    Textvektoren, dim und logit_scale bleiben erhalten – Reports brauchen das Modell deshalb nicht."""
+
     def __init__(self, name, pretrained):
         import torch
-        import open_clip
         torch.set_num_threads(THREADS)
         self.torch = torch
+        self.name, self.pretrained = name, pretrained
         self.key = f"{name} {pretrained}"
-        if OFFLINE and self.key not in ready_models():
-            restart_online(f"Modell {name} liegt noch nicht lokal")
-        log.info("Lade Modell %s (%s) …", name, pretrained or "ohne Gewichte")
-        try:
-            self.model, _, self.preprocess = open_clip.create_model_and_transforms(
-                name, pretrained=pretrained or None, cache_dir=os.path.join(DATA_DIR, "models"))
-            self.tokenizer = open_clip.get_tokenizer(name)
-        except Exception as e:
-            if OFFLINE:
-                restart_online(f"Offline-Start von {name} fehlgeschlagen ({e})")
-            raise
-        self.model.eval()
+        self._lock = threading.RLock()
+        self._net = None                   # (Modell, Vorverarbeitung, Tokenizer) oder None = entladen
+        self._text = {}
         scale = getattr(self.model, "logit_scale", None)
         self.logit_scale = float(scale.detach().exp()) if scale is not None else 100.0
-        self._text = {}
         self.dim = int(self.encode_text_raw("test").shape[-1])
         if pretrained:
             os.makedirs(os.path.dirname(READY_MARKER), exist_ok=True)
             if self.key not in ready_models():
                 with open(READY_MARKER, "a", encoding="utf-8") as f:
                     f.write(self.key + "\n")
-        log.info("Modell %s bereit.", name)
+
+    @property
+    def loaded(self):
+        return self._net is not None
+
+    def _get(self):
+        with self._lock:
+            if self._net is None:
+                self._net = self._load()
+                speicher_zurueck()         # Ladepuffer (zeitweise doppelte Gewichte) sofort zurückgeben
+                log.info("Modell %s bereit (%d MB belegt).", self.name, rss_mb())
+            return self._net
+
+    model = property(lambda self: self._get()[0])
+    preprocess = property(lambda self: self._get()[1])
+    tokenizer = property(lambda self: self._get()[2])
+
+    def release(self):
+        """Modell entladen. Rechnet gerade ein anderer Thread damit, bleibt es bis zu dessen Ende bestehen."""
+        with self._lock:
+            if self._net is None:
+                return False
+            self._net = None
+        speicher_zurueck()
+        log.info("Modell %s entladen (%d MB belegt).", self.name, rss_mb())
+        return True
+
+    def _load(self):
+        import open_clip
+        name, pretrained = self.name, self.pretrained
+        if OFFLINE and self.key not in ready_models():
+            restart_online(f"Modell {name} liegt noch nicht lokal")
+        log.info("Lade Modell %s (%s) …", name, pretrained or "ohne Gewichte")
+        try:
+            model, _, preprocess = open_clip.create_model_and_transforms(
+                name, pretrained=pretrained or None, cache_dir=os.path.join(DATA_DIR, "models"))
+            tokenizer = open_clip.get_tokenizer(name)
+        except Exception as e:
+            if OFFLINE:
+                restart_online(f"Offline-Start von {name} fehlgeschlagen ({e})")
+            raise
+        model.eval()
+        return model, preprocess, tokenizer
 
     def encode_text_raw(self, text):
         with self.torch.no_grad():
-            f = self.model.encode_text(self.tokenizer([text]))
+            model, _, tokenizer = self._get()
+            f = model.encode_text(tokenizer([text]))
             f = f / f.norm(dim=-1, keepdim=True)
         return f[0].cpu().numpy().astype(np.float32)
 
@@ -320,10 +384,11 @@ class Model:
 
     def embed_images(self, pil_images, bs=16):
         out = []
+        model, preprocess, _ = self._get()
         with self.torch.no_grad():
             for i in range(0, len(pil_images), bs):
-                batch = self.torch.stack([self.preprocess(im) for im in pil_images[i:i + bs]])
-                f = self.model.encode_image(batch)
+                batch = self.torch.stack([preprocess(im) for im in pil_images[i:i + bs]])
+                f = model.encode_image(batch)
                 f = f / f.norm(dim=-1, keepdim=True)
                 out.append(f.cpu().numpy().astype(np.float32))
         return np.vstack(out)
@@ -538,6 +603,7 @@ class Store:
 
     def __init__(self, found, db, dim, rerank_key):
         self.found = found
+        self.rerank_key = rerank_key
         self.paths = sorted(found)
         self.idx = {p: i for i, p in enumerate(self.paths)}
         n = len(self.paths)
@@ -781,6 +847,15 @@ class Engine:
         self.stats[kind][0] += len(batch)
         self.progress()
 
+    def release_unused_models(self, kind):
+        """Das Modell entladen, das die laufende Stufe nicht braucht (zusammen sind es mehrere GB)."""
+        if THEMEN_STATE["running"]:
+            return                              # die Themen-Berechnung nutzt beide
+        if kind in ("g", "t") and self.strong is not None:
+            self.strong.release()
+        elif kind == "r" and len(self.todo_r) >= 50:      # bei wenigen Prüfungen lohnt das Neuladen nicht
+            self.base.release()
+
     # ---------------- Fortschritt
     def counts(self):
         s = self.store
@@ -840,6 +915,7 @@ class Engine:
             log.info("Report '%s': %d bestätigt, %d vorläufig, %d verworfen (%.0fs)",
                      q["name"], len(confirmed), len(prelim), len(rejected), time.time() - t0)
         write_status(self.counts(), summary, final)
+        speicher_zurueck()
 
 
 # ================================================================ Report-Dateien
@@ -1770,6 +1846,31 @@ def album_job(name, mode="all", title=None, selected=None, similar=False):
 
 # ================================================================ Assistent für neue Suchen
 ENGINE = [None]          # laufende Engine (für Probesuchen aus der Webseite)
+INDEX_FREI = [False]     # True = alles erledigt, Index und Modelle sind entladen (werden bei Bedarf geladen)
+INDEX_GEWUENSCHT = [False]
+LETZTE_NUTZUNG = [0.0]   # letzter Zugriff der Webseite auf den Index
+NACHLAUF = 180           # Sekunden, die der Index nach einem solchen Zugriff geladen bleibt
+SIGNAL = threading.Event()                 # weckt die Hauptschleife
+
+
+def engine_holen(warten=900):
+    """Engine für die Webseite. Ist der Index entladen, lädt ihn die Hauptschleife – hier wird darauf gewartet.
+    None = Programm startet noch (oder Laden dauert zu lange)."""
+    LETZTE_NUTZUNG[0] = time.time()
+    ende = time.time() + warten
+    while time.time() < ende:
+        eng = ENGINE[0]
+        if eng is not None:
+            LETZTE_NUTZUNG[0] = time.time()
+            return eng
+        if not INDEX_FREI[0] and not INDEX_GEWUENSCHT[0]:
+            return None
+        INDEX_GEWUENSCHT[0] = True
+        SIGNAL.set()
+        time.sleep(0.5)
+    return None
+
+
 PROBES = {}              # token -> {"items": [...], "time": t}
 PROBE_LOCK = threading.Lock()
 PROBE_RANKS = [0, 1, 2, 3, 5, 7, 10, 14, 20, 30, 45, 70, 110, 170, 260, 400]
@@ -1835,7 +1936,7 @@ def assist_thumb(path, big=False):
 
 
 def assist_probe(draft):
-    eng = ENGINE[0]
+    eng = engine_holen()
     if eng is None or not eng.store.has_g.any():
         raise RuntimeError("Die Bildsuche ist noch nicht bereit (der Index wird gerade geladen). "
                            "Bitte in ein paar Minuten noch einmal versuchen.")
@@ -3081,6 +3182,7 @@ def themen_job(src, root, reason):
     finally:
         src.clear()
         THEMEN_STATE.update(running=False, holds_index=False)
+        SIGNAL.set()                               # Hauptschleife kann den Index jetzt entladen
 
 
 def themen_maybe_start(eng, force=False):
@@ -3622,7 +3724,7 @@ def start_web():
                     settings, searches = load_config()
                 except Exception:
                     settings, searches = DEFAULTS, []
-                return self._json(200, {"ready": bool(eng is not None and eng.store.has_g.any()),
+                return self._json(200, {"ready": INDEX_FREI[0] or bool(eng is not None and eng.store.has_g.any()),
                                         "names": [q["name"] for q in searches],
                                         "default_negatives": list(settings.get("default_negatives") or [])})
             if path == "/api/assistent/bild":
@@ -3684,9 +3786,10 @@ def start_web():
                 return self._json(200, {"ok": True, "message": "Gespeichert. " + m +
                                         " Die Reports werden in ca. 30 Sekunden neu erstellt."})
             if urllib.parse.urlparse(self.path).path == "/api/themen/neu":
-                if ENGINE[0] is None:
+                eng = engine_holen()
+                if eng is None:
                     return self._json(409, {"message": "Die Bildsuche ist noch nicht bereit – bitte gleich noch einmal."})
-                started, msg = themen_maybe_start(ENGINE[0], force=True)
+                started, msg = themen_maybe_start(eng, force=True)
                 if started:
                     log.info("Themen: Neuberechnung über die Webseite angestoßen.")
                 return self._json(202 if started else 409, {"message": msg})
@@ -3801,6 +3904,32 @@ def main():
     db, cur_root = None, None
     once = os.environ.get("RUN_ONCE") == "1"
     strong = None
+    last_found, rescan = None, True
+
+    def index_laden():
+        """Index aus der Datenbank in den Arbeitsspeicher holen."""
+        store = Store(found, db, base.dim, f"{settings['rerank_model']} {settings['rerank_pretrained']}")
+        eng = Engine(base, db, store, settings, searches)
+        eng.strong = strong if (strong and strong.key == store.rerank_key) else None
+        ENGINE[0] = eng
+        INDEX_FREI[0] = INDEX_GEWUENSCHT[0] = False
+        return eng
+
+    def alles_entladen():
+        """Nichts mehr zu tun: Index und beide Modelle aus dem Arbeitsspeicher werfen."""
+        vorher = rss_mb()
+        INDEX_FREI[0] = True                 # vor ENGINE = None, damit engine_holen() nie "startet noch" sieht
+        if ENGINE[0] is not None:
+            ENGINE[0].pool.shutdown(wait=True)
+        ENGINE[0] = None
+        with THEMEN_LOCK:
+            THEMEN.update(root=None, tree=None, mtime=0)      # wird bei Bedarf von der Platte gelesen
+        for m in (base, strong):
+            if m is not None:
+                m.release()
+        speicher_zurueck()
+        log.info("Arbeitsspeicher freigegeben: %d MB -> %d MB. Index und Modelle werden bei Bedarf neu geladen.",
+                 vorher, rss_mb())
 
     while True:
         if settings["photo_root"] != cur_root:
@@ -3834,7 +3963,6 @@ def main():
             if changed:
                 log.info("Geändert: %s%s", "; ".join(db.rel(p) for p in changed[:50]),
                          " …" if len(changed) > 50 else "")
-        rerank_key = f"{settings['rerank_model']} {settings['rerank_pretrained']}"
         # Alten Index freigeben, BEVOR der neue gebaut wird. Sonst liegt er beim Neu-Scan kurz doppelt
         # im Arbeitsspeicher – das hat den Container regelmäßig über mem_limit getrieben (OOM).
         if THEMEN_STATE.get("holds_index"):
@@ -3844,15 +3972,17 @@ def main():
         if ENGINE[0] is not None:
             ENGINE[0].pool.shutdown(wait=True)
         ENGINE[0] = None
-        eng = store = None
-        gc.collect()
-        store = Store(found, db, base.dim, rerank_key)
-        eng = Engine(base, db, store, settings, searches)
-        ENGINE[0] = eng
-        eng.strong = strong if (strong and strong.key == rerank_key) else None
-        eng.progress(force=True)
+        eng = None
+        speicher_zurueck()
+        unchanged = INDEX_FREI[0] and not rescan and not stale and found == last_found
+        last_found = found
+        if unchanged:
+            log.info("Keine Änderungen im Archiv – Index bleibt entladen (%d MB belegt).", rss_mb())
+        else:
+            eng = index_laden()
+            eng.progress(force=True)
         next_scan = time.time() + float(settings["rescan_interval_hours"]) * 3600
-        if store.has_g.any():
+        if eng is not None and eng.store.has_g.any():
             eng.report(final=False)          # Übersicht + Reports sofort nach dem Start aktualisieren
         themen_checked = False               # Themen prüfen, sobald die Arbeit ruht (oder Stufe 1 fertig ist)
         last_report = time.time()
@@ -3860,6 +3990,18 @@ def main():
 
         while time.time() < next_scan and not rescan:
             mt = config_mtime()
+            if eng is None:                  # Ruhezustand: warten, bis jemand den Index braucht
+                if mt == cfg_mtime and not INDEX_GEWUENSCHT[0]:
+                    if time.time() - LETZTE_NUTZUNG[0] > NACHLAUF:
+                        for m in (base, strong):      # falls eine späte Web-Anfrage noch eines geladen hat
+                            if m is not None and m.loaded:
+                                m.release()
+                    SIGNAL.wait(30)
+                    SIGNAL.clear()
+                    continue
+                log.info("Index wird wieder geladen (%s).",
+                         "Anfrage der Webseite" if INDEX_GEWUENSCHT[0] else "Konfiguration geändert")
+                eng = index_laden()
             if mt != cfg_mtime:
                 cfg_mtime = mt
                 try:
@@ -3879,6 +4021,9 @@ def main():
                     log.error("Konfiguration fehlerhaft, behalte alte: %s", e)
 
             kind, batch = eng.next_task()
+            if eng.strong is not None:
+                strong = eng.strong
+            eng.release_unused_models(kind)
             if not themen_checked and (kind is None or not eng.todo_g):
                 themen_checked = True        # einmal pro Scan: fehlende oder veraltete Themen nachrechnen
                 try:
@@ -3899,7 +4044,12 @@ def main():
                              datetime.fromtimestamp(next_scan).strftime("%d.%m. %H:%M"))
                 if once:
                     return
-                time.sleep(30)
+                if not THEMEN_STATE["running"] and time.time() - LETZTE_NUTZUNG[0] > NACHLAUF:
+                    eng = None
+                    alles_entladen()
+                    continue
+                SIGNAL.wait(30)
+                SIGNAL.clear()
                 continue
             try:
                 eng.run(kind, batch)
@@ -3907,10 +4057,12 @@ def main():
                 log.error("Zu wenig Arbeitsspeicher – mem_limit in compose.yaml erhöhen.")
                 raise
             dirty = True
+            del batch
             if time.time() - last_report > float(settings["report_minutes"]) * 60:
                 eng.report(final=False)
                 last_report = time.time()
-        strong = eng.strong
+        if eng is not None and eng.strong is not None:
+            strong = eng.strong
 
 
 if __name__ == "__main__":

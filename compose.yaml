@@ -17,3 +17,4 @@ services:
       - /volume1/Bildsuche/config:/config
       - /volume1/docker/bildsuche/data:/data
       - /volume1/Bildsuche/reports:/reports
+    init: true
