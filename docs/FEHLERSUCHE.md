@@ -44,6 +44,7 @@ Stolpersteine, die beim Aufbau tatsächlich aufgetreten sind, mit Ursache und L�
 
 | Symptom | Ursache | Lösung |
 |---|---|---|
+| Reports dauern sehr lange (über 20 Minuten bei einer Suche mit mehr als 20.000 Treffern) | beim Bündeln ähnlicher Bilder wurden Vektoren ständig umkopiert | ab 2026-12-25b behoben |
 | Kacheln stehen still | die Prüfung hat Vorrang, solange Kandidaten warten | abwarten oder `expand_if_rate` erhöhen (z. B. 0,05) |
 | Prüfung wird nie fertig | die Kandidatenmenge wächst, solange am Listenende ≥ 2 % Treffer auftauchen | `expand_if_rate` erhöhen oder `candidates_max` pro Suche setzen |
 | Sehr viele Treffer bei einer Suche | Schwelle zu niedrig oder ähnliche Motive werden bestätigt | Ränge am Listenende sichten; `threshold` anheben oder typische Fehltreffer als `negatives` aufnehmen |

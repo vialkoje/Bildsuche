@@ -5,6 +5,7 @@ und auf jeder Report-Seite.
 
 | Version | Änderungen |
 |---|---|
+| 2026-12-25b | Reports deutlich schneller: Beim Bündeln ähnlicher Bilder werden die Vektoren der Gruppen nicht mehr für jeden Treffer neu kopiert (Ergebnis unverändert) |
 | 2026-12-25a | **Arbeitsspeicher wird sofort freigegeben:** Sind alle Stufen fertig, werden Index und beide Modelle entladen und der Speicher ans System zurückgegeben (vorher dauerhaft mehrere GB). Während der Arbeit bleibt nur das Modell der laufenden Stufe geladen. Assistent, Themen und Konfigurationsänderungen laden den Index bei Bedarf selbst wieder; nach einem Zugriff der Webseite bleibt er 3 Minuten geladen. Scans ohne Änderungen laden nichts mehr; im Leerlauf wird nicht mehr alle 30 Sekunden neu bewertet |
 | 2026-11-14b | Übersicht neu gestaltet und fürs Handy optimiert: große Kacheln für Assistent und Themen, Suchen als Karten mit Zählern, Fortschritt als Karte, Indizes und ältere Reports aufklappbar, heller/dunkler Modus, kein seitliches Scrollen, iPhone-Web-App-tauglich |
 | 2026-11-14a | Fix aus 2026-10-30c wieder eingebaut: Übersicht wird nach dem Löschen eines älteren Reports sofort neu geschrieben |

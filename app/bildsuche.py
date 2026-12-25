@@ -69,7 +69,7 @@ try:
 except Exception:  # pragma: no cover
     rawpy = None
 
-VERSION = "2026-12-25a"
+VERSION = "2026-12-25b"
 CONFIG_PATH = os.environ.get("CONFIG", "/config/searches.yaml")
 REPORT_DIR = os.environ.get("REPORTS", "/reports")
 THREADS = int(os.environ.get("THREADS", "2"))
@@ -959,15 +959,24 @@ def thumb_for(path):
 
 
 def group_near_duplicates(hits, G, thr):
+    """Fast gleiche Treffer bündeln: {Bild: Stellvertreter}. Der erste (beste) Treffer vertritt seine Gruppe."""
+    if thr <= 0:
+        return {i: i for i in hits}
     rep_of, reps = {}, []
+    # Vektoren der Stellvertreter fortlaufend sammeln, statt sie für jeden Treffer neu aus G zu kopieren
+    # (das kostete bei 26.000 Treffern über 20 Minuten je Report).
+    R = np.empty((len(hits), G.shape[1]), np.float32)
     for i in hits:
-        if thr > 0 and reps:
-            sims = G[reps].astype(np.float32) @ G[i].astype(np.float32)
+        g = G[i].astype(np.float32)
+        n = len(reps)
+        if n:
+            sims = R[:n] @ g
             j = int(np.argmax(sims))
             if sims[j] >= thr:
                 rep_of[i] = reps[j]
                 continue
         rep_of[i] = i
+        R[n] = g
         reps.append(i)
     return rep_of
 
