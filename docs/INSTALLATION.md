@@ -1,6 +1,12 @@
 # Installation auf einer Synology
 
-Getestet auf DS425+ mit DSM 7.3 und Container Manager.
+Stand: Version 2026-12-25c · getestet auf einer DS425+ mit DSM 7.3 und 7.4 und Container Manager.
+
+```mermaid
+flowchart LR
+  A["1 Voraussetzungen"] --> B["2 Dateien<br/>kopieren"] --> C["3 Bildpfad und<br/>Suchen"] --> D["4 Projekt<br/>anlegen"] --> E["5 Alben<br/>optional"] --> F["6 Sicherung und<br/>Papierkorb"]
+```
+
 Dauer: ca. 30 Minuten Handarbeit, danach rechnet die NAS selbstständig
 (Gesamtbild ca. 1 Tag pro 200.000 Bilder, Kacheln und Prüfung 1–3 Wochen; Zwischenergebnisse sind sofort nutzbar).
 
@@ -11,7 +17,8 @@ Dauer: ca. 30 Minuten Handarbeit, danach rechnet die NAS selbstständig
 ├── compose.yaml                  aus dem Repository
 ├── Dockerfile                    aus dem Repository
 ├── app/bildsuche.py              aus dem Repository
-└── data/                         Index, Modelle, Protokoll, photos.env (entsteht/wird befüllt)
+└── data/                         leer anlegen, füllt sich selbst (indexes, models, modellteile,
+                                  themen, thumbs, logs); photos.env nur für Alben
 /volume1/Bildsuche/               (neue Freigabe "Bildsuche", per SMB sichtbar)
 ├── config/searches.yaml          Kopie von config/searches.example.yaml
 └── reports/                      hier entstehen die Reports
@@ -21,8 +28,10 @@ Dauer: ca. 30 Minuten Handarbeit, danach rechnet die NAS selbstständig
 
 - **Container Manager** aus dem Paket-Zentrum
 - Bilder unter `/volume1/photo/...` (für Alben: **Synology Photos** mit aktiviertem Freigegebenen Bereich)
-- Internetzugang beim ersten Start (Download der KI-Modelle, ca. 2 GB)
-- mindestens 8 GB freier RAM für den Container (`mem_limit: 7g` in `compose.yaml`)
+- Internetzugang beim ersten Start (Download der KI-Modelle, ca. 2,8 GB)
+- Arbeitsspeicher: bei 200.000 Bildern üblicherweise 3–3,5 GB während der Arbeit, kurzzeitig bis 5,5 GB, in der Ruhe
+  ca. 0,6 GB. Die Obergrenze `mem_limit: 7g` in `compose.yaml` so lassen.
+- Plattenplatz: ca. 6 GB für Modelle und Index bei 200.000 Bildern, dazu das Container-Image
 
 ## 2. Dateien auf die NAS bringen
 
@@ -54,7 +63,8 @@ In `Bildsuche/config/searches.yaml`:
 4. Der Build lädt PyTorch (CPU) und dauert 5–15 Minuten.
 
 Im Protokoll (Container → bildsuche → Protokoll) erscheinen `Bildsuche Version …`, `Webseite läuft auf Port 8091`,
-der Modell-Download und dann `Fortschritt | …`.
+der Modell-Download und dann `Fortschritt | …`. Beim ersten Start legt das Programm außerdem die Dateien in
+`data/modellteile/` an, das dauert einige Minuten.
 
 Webseite: **`http://<NAS>:8091/`** – auf dem iPad/iPhone auch als Web-App auf dem Home-Bildschirm nutzbar.
 
@@ -105,7 +115,9 @@ Container neu starten → Report-Seite → **Probelauf (5 Bilder)** → Meldung
 
 - **Papierkorb** für die Freigabe `photo` aktivieren (Systemsteuerung → Freigegebener Ordner → photo → Bearbeiten).
   In Photos versehentlich gelöschte Fotos landen dann in `#recycle`.
-- Regelmäßiges **Hyper Backup** der Bilder.
+- **Hyper Backup** für die Bilder und für die Freigaben `docker` und `Bildsuche`. Im Index steckt je nach Archiv
+  wochenlange Rechenzeit, in `searches.yaml` stehen die eigenen Suchen. Als Ziel ein **anderes** Gerät wählen (USB-Platte,
+  zweite NAS, Cloud): Eine Sicherung auf derselben NAS hilft nicht bei Defekt oder Diebstahl.
 - Die Webseite nicht ins Internet freigeben (kein Passwortschutz).
 
 ## 7. Updates und Pflege
@@ -123,5 +135,6 @@ Container neu starten → Report-Seite → **Probelauf (5 Bilder)** → Meldung
 
 Um nicht neu rechnen zu müssen, mitnehmen:
 - `data/indexes/` – gilt nur, wenn die Bilder wieder unter genau demselben Pfad liegen
-- `data/models/` – spart den Modell-Download
+- `data/models/` – spart den Modell-Download (ca. 2,8 GB)
+- `data/modellteile/` – optional, entsteht sonst beim ersten Start neu
 - `Bildsuche/config/searches.yaml` – eigene Suchen

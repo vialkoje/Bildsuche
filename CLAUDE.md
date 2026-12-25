@@ -8,7 +8,8 @@ Projektwissen für Claude Code. Persönliche Werte (NAS-Adresse, Benutzer, aktue
 Docker-Container für eine Synology-NAS (Intel J4125 **ohne AVX**, Container Manager, **kein SSH**), der ein großes
 Fotoarchiv (~200.000 Bilder, HEIC/JPG/RAW) mit deutschen Suchbegriffen durchsucht, Reports als Webseite (Port 8091)
 ausliefert und Treffer in Synology-Photos-Alben übernimmt. Alles lokal, Archiv nur lesend eingebunden.
-Benutzerdoku: `README.md`, `docs/INSTALLATION.md`, `docs/SPEZIFIKATION.md`, `docs/FEHLERSUCHE.md`.
+Benutzerdoku: `README.md`, `docs/INSTALLATION.md`, `docs/BEDIENUNG.md`, `docs/FEHLERSUCHE.md`; Technik: `docs/ARCHITEKTUR.md`
+(Diagramme), `docs/SPEZIFIKATION.md` (Parameter, Endpunkte).
 
 ## Arbeitsweise mit dem Nutzer
 
@@ -22,13 +23,15 @@ Benutzerdoku: `README.md`, `docs/INSTALLATION.md`, `docs/SPEZIFIKATION.md`, `doc
 
 ## Aufbau
 
-Eine Datei: `app/bildsuche.py` (~3.800 Zeilen). Wichtige Teile in Reihenfolge:
+Eine Datei: `app/bildsuche.py` (~4.170 Zeilen). Wichtige Teile in Reihenfolge:
 
 | Bereich | Inhalt |
 |---|---|
 | Kopf | `VERSION`, Pfade (`/data`, `/config`, `/reports`), Logging (stdout + `data/logs/bildsuche.log`), Excepthooks |
 | `DEFAULTS`, `parse_config`, `validate_config_text`, `save_config_text` | Konfiguration (`searches.yaml`), Prüfung, Sicherung |
-| `Model`, `pos_prob`, `load_image`, `quadrants`, `padded` | open_clip-Modelle, Scoring (Softmax gegen Negatives), Bildladen (HEIC/RAW) |
+| `rss_mb`, `speicher_zurueck` | Speicher messen und wirklich ans System zurückgeben (`malloc_trim`) |
+| `Model` | open_clip-Modelle, geteilt in Bildteil und Textteil (`_bild`, `voll`, `prepare`, `release`), Ablage in `data/modellteile/` |
+| `pos_prob`, `load_image`, `quadrants`, `padded` | Scoring (Softmax gegen Negatives), Bildladen (HEIC/RAW) |
 | `index_file`, `DB`, `list_indexes`, `migrate_legacy_index` | SQLite-Index **pro Bildpfad**, relative Pfade, float16 |
 | `scan`, `Store` | Dateiscan, RAM-Arrays G (Gesamtbild), T (Kacheln), R (Prüfung) |
 | `Engine` | Arbeitsschleife: Stufe 1 → Prüfung → Kacheln, adaptive Kandidatenmenge (`pool_size`), Reports |
@@ -38,20 +41,26 @@ Eine Datei: `app/bildsuche.py` (~3.800 Zeilen). Wichtige Teile in Reihenfolge:
 | `themen_*`, `THEMEN_TAXONOMIE`, `THEMEN_HTML` | Themen „Bilder nach Themen erkunden“: hierarchisches k-Means, Benennung aus der Begriffsliste, Querverweise, Suchvorschlag, Hintergrund-Job (`themen_job`, `THEMEN_STATE`), Baum in `data/themen/` |
 | `read_log_lines`, `protokoll_page` | Protokoll-Seite |
 | `start_web` | `ThreadingHTTPServer`: statische Reports + `/bild`, `/config`, `/protokoll`, `/api/*` |
-| `main` | Start, Modell-Download/Offline-Modus, Hauptschleife, Scan alle 6 h |
+| `engine_holen`, `INDEX_FREI`, `SIGNAL` | Webseite weckt die Hauptschleife, wenn der Index entladen ist |
+| `main` | Start, Hauptschleife, Scan alle 6 h, `texte_vorbereiten`, `index_laden`, `alles_entladen` (Ruhezustand) |
 
 Weitere Dateien: `compose.yaml` (**nur ASCII**), `Dockerfile`, `config/searches.example.yaml`, `data/photos.env.example`.
 
 ## Konventionen
 
 - **Version** bei jeder Änderung hochzählen: `VERSION = "JJJJ-MM-TT<buchstabe>"`; Eintrag in `CHANGELOG.md`;
-  betroffene Doku (`docs/SPEZIFIKATION.md`, `docs/FEHLERSUCHE.md`, `README.md`) mitpflegen.
+  betroffene Doku mitpflegen und die Zeile `Stand: Version …` in allen Dokumenten unter `docs/` anpassen
+  (`tools/check.py` vergleicht Version, Parameter, Endpunkte und Links mit dem Code).
 - Alle Texte, Meldungen, UI und Protokoll auf **Deutsch**.
 - HTML entsteht in Python-**f-Strings**: geschweifte Klammern in CSS/JS verdoppeln (`{{ }}`); `\n` in JS-Strings
   innerhalb von f-Strings als `\\n` schreiben (sonst echter Zeilenumbruch → JS-Syntaxfehler, ist zweimal passiert).
   Größere JS-Blöcke als **raw string** ohne f-String (siehe `LIGHTBOX`, `ASSIST_PAGE`).
 - Funktionen, die aus `onclick="…"` aufgerufen werden, nie wie Methoden von `document` benennen
   (`evaluate`, `open`, `close`, `write` …) – im Inline-Handler gewinnt `document.evaluate` usw. (ist passiert).
+- **Speicher:** Große Objekte (Index, Modelle) nie dauerhaft halten; nach dem Freigeben `speicher_zurueck()` aufrufen.
+  Vollständige Modelle nur unter `VOLL_LOCK` laden, Zugriff der Webseite auf den Index nur über `engine_holen()`.
+- **Screenshots** in `docs/bilder/` nur mit gemeinfreien Demobildern, nie aus dem echten Archiv; Herkunft in
+  `docs/bilder/QUELLEN.md` nachtragen.
 - Keine neuen Abhängigkeiten ohne Not (der Build auf der NAS dauert, CPU ohne AVX).
 - Der Index enthält nur suchunabhängige Vektoren; Suchänderungen dürfen nie eine Neuberechnung erzwingen.
 - Nichts darf Bilddateien verändern oder löschen; das Archiv ist `:ro` eingebunden. Album-Funktionen ändern nur Alben.
@@ -61,7 +70,7 @@ Weitere Dateien: `compose.yaml` (**nur ASCII**), `Dockerfile`, `config/searches.
 ## Prüfen vor jedem Commit
 
 ```
-python3 tools/check.py        # Syntax, Konfig-Vorlage, generiertes JavaScript (node --check, falls vorhanden)
+python3 tools/check.py        # Syntax, Konfig-Vorlage, JavaScript (node --check, falls vorhanden), Doku = Code
 ```
 
 Größere Änderungen an der Weboberfläche zusätzlich im Browser testen (z. B. Playwright gegen eine Testseite).

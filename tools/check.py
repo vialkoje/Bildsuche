@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Schnelle Prüfung vor jedem Commit – läuft ohne NAS, ohne Modelle, ohne PyTorch.
 
-Prüft: Python-Syntax, Laden der Konfig-Vorlage, und das JavaScript, das die Seiten erzeugen
-(per `node --check`, falls Node.js installiert ist). Aufruf: python3 tools/check.py
+Prüft: Python-Syntax, Laden der Konfig-Vorlage, das JavaScript, das die Seiten erzeugen
+(per `node --check`, falls Node.js installiert ist), und ob die Dokumentation zum Code passt. Aufruf: python3 tools/check.py
 """
 import os
 import py_compile
@@ -77,6 +77,63 @@ def scripts():
 
 
 step("Generiertes JavaScript", scripts)
+
+
+def docs():
+    """Version, Parameter, Endpunkte, Konstanten und Links der Dokumentation mit dem Code vergleichen."""
+    def read(*p):
+        with open(os.path.join(ROOT, *p), encoding="utf-8") as f:
+            return f.read()
+
+    code, spec, bad = read("app", "bildsuche.py"), read("docs", "SPEZIFIKATION.md"), []
+    for fn in ("ARCHITEKTUR", "BEDIENUNG", "FEHLERSUCHE", "INSTALLATION", "SPEZIFIKATION"):
+        if f"Stand: Version {b.VERSION}" not in read("docs", fn + ".md"):
+            bad.append(f"docs/{fn}.md nennt nicht Version {b.VERSION}")
+    newest = re.search(r"^\| (\d{4}-\d\d-\d\d[a-z]) \|", read("CHANGELOG.md"), re.M)
+    if not newest or newest.group(1) != b.VERSION:
+        bad.append("oberster Eintrag in CHANGELOG.md ist nicht die Version des Codes")
+    settings_rows = [z for z in spec.splitlines() if z.startswith("| `")]
+    for key, val in b.DEFAULTS.items():
+        row = next((z for z in settings_rows if f"`{key}`" in z.split("|")[1]), None)
+        if row is None:
+            bad.append(f"Einstellung {key} fehlt in der Spezifikation")
+        elif isinstance(val, (int, float)) and not isinstance(val, bool):
+            if str(val).replace(".", ",") not in row.split("|")[2]:
+                bad.append(f"Standardwert von {key} ({val}) stimmt nicht")
+    for ep in sorted(set(re.findall(r'path(?: == |\.startswith\()"(/[a-z./]+)"', code))):
+        if ep not in spec and not any(ep.startswith(e) for e in re.findall(r"`(/[a-z/]+/)\*`", spec)):
+            bad.append(f"Endpunkt {ep} fehlt in der Spezifikation")
+    for name in ("THEMEN_TOP_K", "THEMEN_SUB_K", "THEMEN_LEAF", "NACHLAUF"):
+        if f"`{name}` = {getattr(b, name)}" not in spec:
+            bad.append(f"Konstante {name} = {getattr(b, name)} stimmt nicht mit der Spezifikation überein")
+
+    def anchors(text):
+        out = set()
+        for h in re.findall(r"^#+ (.+)$", re.sub(r"```.*?```", "", text, flags=re.S), re.M):
+            out.add(re.sub(r"[^\w\- ]", "", h.lower()).replace(" ", "-"))
+        return out
+
+    md = [os.path.join(d, f) for d, _, fs in os.walk(ROOT) if ".git" not in d for f in fs
+          if f.endswith(".md") and f != "CLAUDE.local.md"]
+    for p in md:
+        with open(p, encoding="utf-8") as f:
+            text = f.read()
+        for link in re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'src="([^"]+)"', text):
+            if re.match(r"[a-z]+:", link):
+                continue
+            ziel, _, anker = link.partition("#")
+            q = os.path.normpath(os.path.join(os.path.dirname(p), ziel)) if ziel else p
+            if not os.path.exists(q):
+                bad.append(f"{os.path.relpath(p, ROOT)}: {link} gibt es nicht")
+            elif anker and q.endswith(".md"):
+                with open(q, encoding="utf-8") as f:
+                    if anker not in anchors(f.read()):
+                        bad.append(f"{os.path.relpath(p, ROOT)}: Sprungziel {link} gibt es nicht")
+    if bad:
+        raise RuntimeError("; ".join(bad))
+
+
+step("Dokumentation passt zum Code", docs)
 
 
 def private():

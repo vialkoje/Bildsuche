@@ -2,10 +2,10 @@
 
 ## Technisch
 
-- [ ] Vor dem ersten Ausrollen aus dem Repository prüfen, dass `link_root`, `web_base`, `photos_url` und
-  `photos_share_with` in `searches.yaml` der NAS stehen – auf der NAS standen sie bis 2026-11-13c in den `DEFAULTS`
-  des Codes, im Repository sind dort nur Platzhalter
-
+- [ ] `link_root` und `smb_link()` werden nicht mehr verwendet: entfernen oder den Netzwerk-Link wieder einbauen
+- [ ] Reports werden nach einem Scan mit Änderungen zweimal vollständig geschrieben (nach dem Laden und zum Abschluss);
+  der erste Durchgang ließe sich einsparen
+- [ ] Assistent: Hinweis anzeigen, wenn der Index erst geladen werden muss; Abbruch durch den Browser nicht als Fehler protokollieren
 - [ ] Automatische Tests ausbauen (`tools/check.py` ist der Anfang): Scoring, `pool_size`, Konfig-Prüfung, Album-Abgleich gegen eine Photos-Attrappe
 - [ ] Optional: GitHub Actions, die `tools/check.py` bei jedem Push ausführen
 - [ ] Optional: `app/bildsuche.py` in Module aufteilen, sobald es weiter wächst (Konfiguration, Index, Engine, Web, Photos)

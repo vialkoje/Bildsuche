@@ -1,47 +1,25 @@
 # Spezifikation
 
-Stand: Version 2026-11-14b
+Stand: Version 2026-12-25c
 
 ## Zweck
 
 Die Bildsuche durchsucht ein großes Fotoarchiv auf einer Synology-NAS nach frei formulierten Motiven, etwa
 LEGO-Modellen, Spielszenen oder Klettersteigen. Jedes Bild wird **einmal** von KI-Modellen „angeschaut“ und als
-Vektor gespeichert. Danach kostet ein neuer oder geänderter Suchbegriff nur Sekunden. Die Ergebnisse erscheinen als
+Vektor gespeichert. Für einen neuen oder geänderten Suchbegriff muss das Archiv nicht noch einmal berechnet werden. Die Ergebnisse erscheinen als
 Webseite im Heimnetz und lassen sich in Alben von Synology Photos übernehmen.
 
-Entwickelt und betrieben auf einer DS425+ (Intel J4125, 4 Kerne ohne AVX, 18 GB RAM, DSM 7.3) mit rund
+Entwickelt und betrieben auf einer DS425+ (Intel J4125, 4 Kerne ohne AVX, 18 GB RAM, DSM 7.4) mit rund
 200.000 Bildern (HEIC, JPG, wenige RAW).
 
-## Architektur
+## Technik
 
-```mermaid
-flowchart LR
-  subgraph NAS["Synology-NAS"]
-    A["Fotoarchiv<br/>/volume1/photo/…<br/>(nur lesend)"]
-    subgraph C["Container bildsuche"]
-      S["Scan und Index<br/>SQLite pro Bildpfad"]
-      P["KI-Pipeline<br/>1 Gesamtbild · 2 Kacheln · 3 Prüfung"]
-      W["Webserver :8091<br/>Reports · Themen · Bildansicht · Config · Protokoll · Alben"]
-      S --> P --> W
-    end
-    F["Freigabe Bildsuche<br/>config/searches.yaml<br/>reports/"]
-    D["docker/bildsuche/data<br/>Indizes · Themen · Vorschaubilder · Modelle · Protokoll · photos.env"]
-    PH["Synology Photos<br/>Freigegebener Bereich · Alben"]
-    A --> S
-    P <--> D
-    W <--> F
-    W -->|"Album-API"| PH
-    A -.->|"indiziert"| PH
-  end
-  B["Browser im Heimnetz<br/>Mac · iPad · iPhone"] <--> W
-```
-
-Alles läuft in **einem** Container. Er liest das Archiv nur, hält Index und Modelle in eigenen Ordnern und spricht
-Synology Photos nur an, wenn ein Album angelegt oder gelöscht wird.
+Aufbau, Abläufe und Datenmodell mit Diagrammen: **[ARCHITEKTUR.md](ARCHITEKTUR.md)**. Bebilderte Anleitung für alle Seiten:
+**[BEDIENUNG.md](BEDIENUNG.md)**.
 
 | Komponente | Technik |
 |---|---|
-| Laufzeit | Python 3.11, PyTorch (CPU), open_clip, Pillow, pillow-heif, rawpy, NumPy, PyYAML |
+| Laufzeit | Python 3.11 (`python:3.11-slim`), PyTorch (CPU), open_clip, Pillow, pillow-heif, rawpy, NumPy, PyYAML |
 | Index | SQLite, Embeddings als float16, während der Arbeit komplett im RAM (auch die Prüf-Vektoren als float16) |
 | Webserver | Python `http.server` (ThreadingHTTPServer), statische Reports + kleine JSON-API |
 | Album-Anbindung | inoffizielle Synology-Photos-Web-API (`SYNO.Foto.*`, `SYNO.FotoTeam.*`) |
@@ -75,8 +53,9 @@ geprüften mindestens `expand_if_rate` (2 %) bestätigt werden, wächst die Meng
 **Ähnliche Bilder:** Serienbilder und Kopien (Kosinus-Ähnlichkeit ≥ `dedupe_similarity`) werden im Report zu einem
 Motiv „+n ähnliche“ gebündelt; die CSV enthält alle mit Verweis in `aehnlich_wie_rang`.
 
-**Änderung einer Suche:** Der Index enthält nur suchunabhängige Bild-Vektoren. Nach dem Speichern werden alle Scores in
-Sekunden neu berechnet und der Report vollständig neu aufgebaut; bereits geprüfte Bilder behalten ihren Prüf-Vektor
+**Änderung einer Suche:** Der Index enthält nur suchunabhängige Bild-Vektoren. Nach dem Speichern übersetzen
+beide Modelle die neuen Begriffe, dann werden alle Scores neu berechnet und die Reports vollständig neu aufgebaut
+(auf der DS425+ mit neun Suchen zusammen etwa fünf Minuten); bereits geprüfte Bilder behalten ihren Prüf-Vektor
 (suchübergreifend). Nur neu hinzugekommene Kandidaten müssen geprüft werden.
 
 ## Index
@@ -114,6 +93,7 @@ Sekunden neu berechnet und der Report vollständig neu aufgebaut; bereits geprü
 | Parameter | Standard | Bedeutung |
 |---|---|---|
 | `photo_root` | `/volume1/photo/Bildarchiv` | zu durchsuchender Ordner (NAS-Pfad) |
+| `display_root` | leer | Anzeigepfad, leer = wie `photo_root`; nur für alte Konfigurationen mit abweichender Einbindung |
 | `rescan_interval_hours` | 6 | Abstand der Scans |
 | `report_minutes` | 20 | Zwischen-Report während der Berechnung |
 | `batch_size` | 16 | Bilder pro Rechenschritt |
@@ -126,6 +106,7 @@ Sekunden neu berechnet und der Report vollständig neu aufgebaut; bereits geprü
 | `rerank_model` / `rerank_pretrained` | `ViT-B-16-SigLIP2-384` / `webli` | Modell der Prüfung |
 | `preview_max` | 300 | vorläufige Treffer als Bild im Report |
 | `expand_if_rate` / `expand_step` / `candidates_max` | 0,02 / 1000 / 30000 | adaptive Kandidatenmenge |
+| `link_root` | leer | derzeit **ohne Wirkung** (früher Netzwerk-Link unter jedem Bild) |
 | `web_base` | `http://diskstation.local:8091` | Adresse der Webseite (Links in der CSV) |
 | `photos_url` | `http://192.168.1.10:5000` | DSM-Adresse für die Album-API (IP) |
 | `photos_folder_prefix` | `auto` | Ordner in Photos; `auto` = `photo_root` ohne `photos_share_path` |
@@ -133,20 +114,32 @@ Sekunden neu berechnet und der Report vollständig neu aufgebaut; bereits geprü
 | `photos_share_with` | `[]` | Benutzer, mit denen Alben geteilt werden |
 | `photos_share_role` | `manage` (Beispielkonfiguration: `download`) | Rolle beim Teilen |
 | `photos_album_prefix` | `"Bildsuche: "` | Vorbelegung des Albumnamens |
-| `default_negatives` | allgemeine Motive | Gegenkategorien ohne eigene Liste |
+| `default_negatives` | `["ein Foto"]` (Beispielkonfiguration: allgemeine Motive) | Gegenkategorien für Suchen ohne eigene Liste |
 
 ### Suchen (`searches`)
 
-| Feld | Bedeutung |
-|---|---|
-| `name` | Name, zugleich Ordner des Reports |
-| `terms` | mehrere Formulierungen, werden gemittelt |
-| `negatives` | optional, ersetzt `default_negatives` |
-| `threshold` | Schwelle für „Bestätigt“ (Prüf-Score) |
-| `coarse_threshold` | Schwelle für „Vorläufig“ (Grob-Score) |
-| `candidates` | Mindestzahl geprüfter Kandidaten |
-| `max_results` | bestätigte Motive als Bild im Report (CSV: alle) |
-| `candidates_max` | optional, Obergrenze nur für diese Suche |
+| Feld | Standard | Bedeutung |
+|---|---|---|
+| `name` | Pflicht | Name, zugleich Ordner des Reports |
+| `terms` | Pflicht | mehrere Formulierungen, werden gemittelt |
+| `negatives` | `default_negatives` | eigene Gegenkategorien, ersetzen die Standardliste |
+| `threshold` | 0,5 | Schwelle für „Bestätigt“ (Prüf-Score) |
+| `coarse_threshold` | wie `threshold` | Schwelle für „Vorläufig“ (Grob-Score) |
+| `candidates` | 2500 | Mindestzahl geprüfter Kandidaten |
+| `max_results` | 1000 | bestätigte Motive als Bild im Report (CSV: alle) |
+| `candidates_max` | aus `settings` | Obergrenze nur für diese Suche |
+
+Fehlt `name` oder `terms`, wird die Suche übersprungen.
+
+### Umgebungsvariablen (`compose.yaml`)
+
+| Variable | Standard | Bedeutung |
+|---|---|---|
+| `THREADS` | 2 (`compose.yaml`: 4) | Rechen-Threads |
+| `WEB_PORT` | 8091 | Port der Webseite, 0 = aus |
+| `MODEL` / `PRETRAINED` | `xlm-roberta-base-ViT-B-32` / `laion5b_s13b_b90k` | schnelles Modell; ein Wechsel macht vorhandene Indizes unbrauchbar |
+| `RUN_ONCE` | aus | `1` = nach dem ersten vollständigen Durchlauf beenden (für Tests) |
+| `DATA` / `CONFIG` / `REPORTS` | `/data` / `/config/searches.yaml` / `/reports` | Pfade im Container |
 
 ## Webseite
 
@@ -171,7 +164,8 @@ Port 8091, ohne Passwort. Abschalten: `WEB_PORT=0` in `compose.yaml`.
 **Bildansicht:** „Bild öffnen“ zeigt das Bild groß über dem Report (auch als iPad-Web-App), Blättern per Wischen,
 Pfeilen oder Tastatur, „Auswählen“ fürs Album, Schließen per ✕, Esc oder Zurück-Geste.
 
-**Reports** entstehen beim Start, alle `report_minutes` und nach jeder Konfigurationsänderung; sie werden atomar
+**Reports** entstehen nach dem Laden des Index, alle `report_minutes` während der Arbeit, nach jeder Konfigurationsänderung
+und zum Abschluss; sie werden atomar
 geschrieben. Reports von Suchen, die nicht mehr existieren, erscheinen auf der Übersicht unter „Ältere Reports“.
 
 **Protokoll:** zusätzlich zur Containerausgabe in `data/logs/bildsuche.log` (rotierend, 6 × 2 MB), inklusive Abstürzen
@@ -194,7 +188,7 @@ komplett lokal. Jede Frage erklärt, warum sie gestellt wird und wie eine gute A
 | 8 | Probebilder bewerten | Kalibrierung und Freigabe |
 
 **Probesuche:** bis zu 16 Bilder aus dem Archiv auf gestaffelten Rängen (1 … ca. 400), Serienbilder übersprungen.
-Grob-Score aus dem vorhandenen Index (Sekunden); für bereits geprüfte Bilder zusätzlich der Prüf-Score des starken Modells.
+Grob-Score aus dem vorhandenen Index (Sekunden, sofern er geladen ist; aus der Ruhe heraus einige Minuten); für bereits geprüfte Bilder zusätzlich der Prüf-Score des starken Modells.
 Bei „passt nicht“ kann die Nutzerin notieren, was stattdessen zu sehen ist – das wird beim nächsten Versuch Gegenbeschreibung.
 
 **Freigabe:** Gespeichert wird nur, wenn von den 8 wahrscheinlichsten bewerteten Bildern mindestens 60 % passen.
@@ -287,7 +281,8 @@ Album-Rolle, und erscheint daher auch in geteilten Alben. Schutz: Papierkorb der
 | Threads | `THREADS=4`, weniger Last mit `THREADS=2` |
 | Speicher | `mem_limit: 7g` als Obergrenze; üblich sind ca. 3–3,5 GB, bis ca. 5,5 GB, wenn bei geladenem Index neue Begriffe dazukommen; im Ruhezustand nur einige hundert MB |
 | Neustart | `restart: unless-stopped`; Code wird aus `app/` eingebunden, Update = Datei ersetzen + Neustart |
-| Datensicherung | Papierkorb für `photo`, Hyper Backup; verschwundene Bilder stehen mit Namen im Protokoll |
+| Prozessstart | `init: true` – ein kleiner Startprozess räumt beendete Unterprozesse auf und leitet Stopp-Signale weiter |
+| Datensicherung | Papierkorb für `photo`, Hyper Backup für Bilder, `docker` und `Bildsuche`; verschwundene Bilder stehen mit Namen im Protokoll |
 
 ## Bekannte Grenzen
 
